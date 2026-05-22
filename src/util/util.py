@@ -13,10 +13,10 @@ def np2tensor(n:np.array):
     BGR -> RGB
     (h,w,c) -> (c,h,w)
     '''
-    # gray
+    # gray (H,W) → (1,H,W)
     if len(n.shape) == 2:
-        return torch.from_numpy(np.ascontiguousarray(np.transpose(n, (2,0,1))))
-    # RGB -> BGR
+        return torch.from_numpy(np.ascontiguousarray(n[np.newaxis, :, :])).float()
+    # BGR (H,W,C) → RGB (C,H,W)
     elif len(n.shape) == 3:
         return torch.from_numpy(np.ascontiguousarray(np.transpose(np.flip(n, axis=2), (2,0,1))))
     else:
@@ -178,8 +178,12 @@ def ssim(img1, img2):
     img2 = np.clip(img2, 0, 255)
     img1 = np.clip(img1, 0, 255)
 
-    # https://forum.image.sc/t/how-to-calculate-ssim-of-muti-channel-images-since-the-function-structural-similarity-deprecate-the-parameter-multichannel/79693
-    return structural_similarity(img1, img2, channel_axis=-1, multichannel=True, data_range=255)
+    # squeeze (H,W,1) → (H,W) for single-channel images; skimage needs no channel_axis for 2-D arrays
+    if img1.ndim == 3 and img1.shape[2] == 1:
+        img1 = img1[:, :, 0]
+        img2 = img2[:, :, 0]
+        return structural_similarity(img1, img2, data_range=255)
+    return structural_similarity(img1, img2, channel_axis=-1, data_range=255)
 
 def get_gaussian_2d_filter(window_size, sigma, channel=1, device=torch.device('cpu')):
     '''

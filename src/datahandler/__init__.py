@@ -12,6 +12,9 @@ def regist_dataset(dataset_class):
 
     return dataset_class
 
+def get_dataset_object(dataset_name):
+    return dataset_class_dict[dataset_name.lower()]
+
 def get_dataset_class(dataset_name):
     dataset_name = dataset_name.lower()
     

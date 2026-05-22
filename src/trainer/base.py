@@ -66,8 +66,9 @@ class BaseTrainer():
         self.setup_determinism()
 
     def setup_determinism(self, seed=7777):
-        torch.backends.cudnn.deterministic = True
-        torch.backends.cudnn.benchmark = False
+        if torch.cuda.is_available():
+            torch.backends.cudnn.deterministic = True
+            torch.backends.cudnn.benchmark = False
         torch.manual_seed(seed)
         np.random.seed(seed)
         random.seed(seed)
@@ -98,7 +99,14 @@ class BaseTrainer():
         
     def set_device(self, device):
         assert isinstance(device, str)
-        self.device = [int(i) for i in device.split(',')] 
+        self.device = [int(i) for i in device.split(',')]
+        # Auto-select best available backend: CUDA > MPS > CPU
+        if torch.cuda.is_available():
+            self._torch_device = torch.device('cuda:%d' % self.device[0])
+        elif hasattr(torch.backends, 'mps') and torch.backends.mps.is_available():
+            self._torch_device = torch.device('mps')
+        else:
+            self._torch_device = torch.device('cpu') 
 
     def _warmup(self):
         self._set_status('warmup')
@@ -137,13 +145,14 @@ class BaseTrainer():
 
         # wrapping and device setting
         assert len(self.device) > 0, "There is not available device."
-        if len(self.device) > 1:
-            # model to GPU
-            self.model = {key: nn.DataParallel(self.module[key], device_ids=self.device).cuda() for key in self.module}
+        if len(self.device) > 1 and torch.cuda.is_available():
+            # DataParallel only supported on CUDA
+            self.model = {key: nn.DataParallel(self.module[key], device_ids=self.device).to(self._torch_device) for key in self.module}
         else:
-            os.environ["CUDA_DEVICE_ORDER"]="PCI_BUS_ID"  # Arrange GPU devices starting from 0
-            os.environ["CUDA_VISIBLE_DEVICES"]= str(self.device[0])
-            self.model = {key: self.module[key].cuda() for key in self.module}
+            if torch.cuda.is_available():
+                os.environ["CUDA_DEVICE_ORDER"]="PCI_BUS_ID"
+                os.environ["CUDA_VISIBLE_DEVICES"]= str(self.device[0])
+            self.model = {key: self.module[key].to(self._torch_device) for key in self.module}
 
         # evaluation mode and set status
         self._eval_mode()
@@ -168,8 +177,9 @@ class BaseTrainer():
             self.denoiser = lambda *input_data: self.crop_test(denoiser_fn, *input_data, size=self.cfg['test']['crop'])
             
     def _before_train(self):
-        # cudnn
-        torch.backends.cudnn.benchmark = False
+        # cudnn (CUDA only)
+        if torch.cuda.is_available():
+            torch.backends.cudnn.benchmark = False
 
         # initialing
         self.module = self._set_module()
@@ -214,20 +224,19 @@ class BaseTrainer():
 
         # wrapping and device setting
         assert len(self.device) > 0, "There is not available device."
-        if len(self.device) > 1:
-            os.environ["CUDA_DEVICE_ORDER"]="PCI_BUS_ID"  # Arrange GPU devices starting from 0
-            # model to GPU
-            self.model = {key: nn.DataParallel(self.module[key], device_ids=self.device).cuda() for key in self.module}
-            # optimizer to GPU
+        if len(self.device) > 1 and torch.cuda.is_available():
+            os.environ["CUDA_DEVICE_ORDER"]="PCI_BUS_ID"
+            self.model = {key: nn.DataParallel(self.module[key], device_ids=self.device).to(self._torch_device) for key in self.module}
             for optim in self.optimizer.values():
                 for state in optim.state.values():
                     for k, v in state.items():
                         if isinstance(v, torch.Tensor):
-                            state[k] = v.cuda()
+                            state[k] = v.to(self._torch_device)
         else:
-            os.environ["CUDA_DEVICE_ORDER"]="PCI_BUS_ID"  # Arrange GPU devices starting from 0
-            os.environ["CUDA_VISIBLE_DEVICES"]= str(self.device[0])
-            self.model = {key: self.module[key].cuda() for key in self.module}
+            if torch.cuda.is_available():
+                os.environ["CUDA_DEVICE_ORDER"]="PCI_BUS_ID"
+                os.environ["CUDA_VISIBLE_DEVICES"]= str(self.device[0])
+            self.model = {key: self.module[key].to(self._torch_device) for key in self.module}
             
         # start message
 
@@ -288,8 +297,8 @@ class BaseTrainer():
         if self.cfg['gpu'] != 'None':
             for dataset_key in data:
                 for key in data[dataset_key]:
-                    if key in ['syn_noisy', 'real_noisy', 'clean', 'noisy']:
-                        data[dataset_key][key] = data[dataset_key][key].cuda()
+                    if key in ['syn_noisy', 'real_noisy', 'clean', 'noisy', 'has_clean']:
+                        data[dataset_key][key] = data[dataset_key][key].to(self._torch_device)
 
         # forward, cal losses, backward)
         losses, tmp_info = self._forward_fn(self.model, self.loss, data)
@@ -311,15 +320,17 @@ class BaseTrainer():
         # save losses and tmp_info
         for key in losses:
             if key != 'count':
+                val = losses[key].detach().item()
                 if key in self.loss_dict:
-                    self.loss_dict[key] += float(losses[key])
+                    self.loss_dict[key] += val
                 else:
-                    self.loss_dict[key] = float(losses[key])
+                    self.loss_dict[key] = val
         for key in tmp_info:
+            val = tmp_info[key].detach().item()
             if key in self.tmp_info:
-                self.tmp_info[key] += float(tmp_info[key])
+                self.tmp_info[key] += val
             else:
-                self.tmp_info[key] = float(tmp_info[key])
+                self.tmp_info[key] = val
         self.loss_dict['count'] += 1
 
     def _after_step(self):
@@ -362,7 +373,8 @@ class BaseTrainer():
             # to device
             if self.cfg['gpu'] != 'None':
                 for key in data:
-                    data[key] = data[key].cuda()
+                    if isinstance(data[key], torch.Tensor):
+                        data[key] = data[key].to(self._torch_device)
 
             # forward
             input_data = [data[arg] for arg in self.cfg['model_input']]
@@ -430,7 +442,7 @@ class BaseTrainer():
 
         # to device
         if self.cfg['gpu'] != 'None':
-            noisy = noisy.cuda()
+            noisy = noisy.to(self._torch_device)
 
         # forward
         denoised = self.denoiser(noisy)
@@ -471,7 +483,7 @@ class BaseTrainer():
 
             # to device
             if self.cfg['gpu'] != 'None':
-                noisy = noisy.cuda()
+                noisy = noisy.to(self._torch_device)
 
             noisy = autograd.Variable(noisy)
 
@@ -526,8 +538,24 @@ class BaseTrainer():
                 end_i = min(i+size, h)
                 end_j = min(j+size, w)
                 x_crop = x[...,i:end_i,j:end_j]
+                hc, wc = x_crop.shape[-2], x_crop.shape[-1]
+
+                # Edge tiles can be tiny (e.g. 2 px tall) when image size % crop_size
+                # is small.  F.reflect_pad inside SSBSN requires dim > pd_pad (=2),
+                # so pad up to a safe minimum then trim after inference.
+                min_dim = 8
+                pad_h = max(0, min_dim - hc)
+                pad_w = max(0, min_dim - wc)
+                if pad_h > 0 or pad_w > 0:
+                    x_crop = torch.nn.functional.pad(
+                        x_crop, (0, pad_w, 0, pad_h), mode='reflect')
+
                 denoised_crop = fn(x_crop)
-                
+                # crop back to x_crop size (R3 branch pads to pd_b multiple)
+                denoised_crop = denoised_crop[..., :x_crop.shape[-2], :x_crop.shape[-1]]
+                # crop back to original tile size (undo min_dim padding)
+                denoised_crop = denoised_crop[..., :hc, :wc]
+
                 start_i = overlap if i != 0 else 0
                 start_j = overlap if j != 0 else 0
 
@@ -618,7 +646,7 @@ class BaseTrainer():
         assert os.path.isfile(file_name), 'there is no checkpoint: %s'%file_name
  
         # load checkpoint (epoch, model_weight, optimizer_weight)
-        saved_checkpoint = torch.load(file_name)
+        saved_checkpoint = torch.load(file_name, map_location=self._torch_device)
         self.epoch = saved_checkpoint['epoch']
         for key in self.module:
             self.module[key].load_state_dict(saved_checkpoint['model_weight'][key])

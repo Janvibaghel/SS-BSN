@@ -9,7 +9,7 @@ from . import regist_model
 
 @regist_model
 class SSBSNl(nn.Module):
-    def __init__(self, in_ch=3, out_ch=3, base_ch=128, num_module=9, mode='ss', f_scale=2, ss_exp_factor=1.):
+    def __init__(self, in_ch=1, out_ch=1, base_ch=128, num_module=9, mode='ss', f_scale=2, ss_exp_factor=1.):
         super().__init__()
 
         assert base_ch%2 == 0, "base channel should be divided with 2"
